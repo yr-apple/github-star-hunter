@@ -25,7 +25,7 @@ class TelegramNotifier {
     }
   }
 
-  formatMessage(results) {
+  formatReport(results) {
     let msg = `📊 **GitHub Star 追踪报告**\n━━━━━━━━━━━━━━━━━━━━\n\n`;
     for (const repo of results) {
       msg += `⭐ **${repo.owner}/${repo.repo}**\n   Stars: ${repo.stars}\n\n`;
@@ -34,8 +34,29 @@ class TelegramNotifier {
     return msg;
   }
 
-  async sendReport(results) {
-    return await this.sendMessage(this.formatMessage(results));
+  /**
+   * 格式化趋势报告
+   */
+  formatTrending(trending, days = 7) {
+    if (!trending || trending.length === 0) {
+      return '';
+    }
+    
+    let msg = `\n\n📈 **最近 ${days} 天上升趋势 Top${trending.length}**\n`;
+    msg += `━━━━━━━━━━━━━━━━━━━━\n`;
+    
+    trending.forEach((item, i) => {
+      msg += `${i + 1}. ${item.owner}/${item.repo}\n`;
+      msg += `   📈 +${item.growth} ⭐ (${item.start_stars} → ${item.end_stars})\n`;
+    });
+    
+    msg += `━━━━━━━━━━━━━━━━━━━━`;
+    return msg;
+  }
+
+  async sendReport(results, trending = []) {
+    const msg = this.formatReport(results) + this.formatTrending(trending);
+    return await this.sendMessage(msg);
   }
 }
 
