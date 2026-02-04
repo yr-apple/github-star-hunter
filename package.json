@@ -1,0 +1,25 @@
+{
+  "name": "github-star-hunter",
+  "version": "1.0.0",
+  "description": "自动追踪 GitHub 仓库的 Star 增长趋势",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "track": "node src/index.js --once",
+    "cron": "node src/index.js --cron",
+    "stats": "node src/index.js --stats",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": ["github", "stars", "tracker", "telegram"],
+  "author": "Tony",
+  "license": "MIT",
+  "dependencies": {
+    "@octokit/rest": "^20.0.0",
+    "better-sqlite3": "^9.0.0",
+    "chart.js": "^4.4.0",
+    "node-cron": "^3.0.0",
+    "node-fetch": "^2.7.0",
+    "express": "^4.18.0",
+    "ws": "^8.14.0"
+  }
+}
