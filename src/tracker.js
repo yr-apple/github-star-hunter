@@ -1,5 +1,5 @@
 /**
- * GitHub Star Hunter - 核心追踪模块 (纯 JS 版本)
+ * GitHub Star Hunter - 核心追踪模块
  */
 
 const { Octokit } = require('@octokit/rest');
@@ -7,6 +7,7 @@ const initSqlJs = require('sql.js');
 const path = require('path');
 const fs = require('fs');
 const config = require('../config');
+const TrendingHunter = require('./trending');
 
 class StarTracker {
   constructor() {
@@ -15,12 +16,12 @@ class StarTracker {
     this.db = null;
     this.requestCount = 0;
     this.startTime = Date.now();
+    this.trendingHunter = new TrendingHunter();
   }
 
   async initDatabase() {
     const SQL = await initSqlJs();
     
-    // 加载现有数据库或创建新的
     if (fs.existsSync(this.dbPath)) {
       const fileBuffer = fs.readFileSync(this.dbPath);
       this.db = new SQL.Database(fileBuffer);
@@ -35,6 +36,8 @@ class StarTracker {
         owner TEXT NOT NULL, 
         repo TEXT NOT NULL,
         full_name TEXT UNIQUE NOT NULL,
+        stars INTEGER DEFAULT 0,
+        trending_rank INTEGER DEFAULT 0,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `);
@@ -44,12 +47,13 @@ class StarTracker {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         repo_id INTEGER NOT NULL,
         stars INTEGER NOT NULL,
+        trending_rank INTEGER DEFAULT 0,
         recorded_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `);
     
     this.saveDatabase();
-    console.log(`📦 数据库初始化完成: ${this.dbPath}`);
+    console.log(`📦 数据库初始化完成`);
   }
 
   saveDatabase() {
@@ -77,74 +81,59 @@ class StarTracker {
       this.requestCount++;
       return data.stargazers_count;
     } catch (error) {
-      console.error(`❌ ${owner}/${repo}:`, error.message);
       return null;
     }
   }
 
-  addRepository(owner, repo) {
-    const fullName = `${owner}/${repo}`;
-    const exists = this.db.exec(`SELECT id FROM repositories WHERE full_name = '${fullName}'`);
-    if (exists.length === 0) {
-      this.db.run(`INSERT INTO repositories (owner, repo, full_name) VALUES ('${owner}', '${repo}', '${fullName}')`);
-      this.saveDatabase();
-    }
-  }
-
-  async recordStars(owner, repo) {
-    const stars = await this.getStarCount(owner, repo);
-    if (stars === null) return null;
+  async addAndTrackRepos(repos) {
+    console.log(`\n🚀 开始追踪 ${repos.length} 个仓库...`);
     
-    this.addRepository(owner, repo);
-    const result = this.db.exec(`SELECT id FROM repositories WHERE full_name = '${owner}/${repo}'`);
-    
-    if (result.length > 0) {
-      const repoId = result[0].values[0][0];
-      this.db.run(`INSERT INTO star_history (repo_id, stars) VALUES (${repoId}, ${stars})`);
-      this.saveDatabase();
-    }
-    
-    console.log(`⭐ ${owner}/${repo}: ${stars}`);
-    return { owner, repo, stars };
-  }
-
-  async trackAll() {
-    console.log('\n🚀 开始追踪 GitHub Star...');
     const results = [];
-    for (const repo of config.github.repos) {
-      const [owner, repoName] = repo.split('/');
-      const result = await this.recordStars(owner, repoName);
-      if (result) results.push(result);
+    
+    for (let i = 0; i < repos.length; i++) {
+      const { owner, repo, stars, url } = repos[i];
+      
+      // 获取最新 Stars
+      const currentStars = await this.getStarCount(owner, repo);
+      if (currentStars === null) continue;
+      
+      // 添加/更新仓库
+      const exists = this.db.exec(`SELECT id FROM repositories WHERE full_name = '${owner}/${repo}'`);
+      
+      if (exists.length === 0) {
+        this.db.run(`INSERT INTO repositories (owner, repo, full_name, stars, trending_rank) 
+                     VALUES ('${owner}', '${repo}', '${owner}/${repo}', ${currentStars}, ${i + 1})`);
+      } else {
+        this.db.run(`UPDATE repositories SET stars = ${currentStars}, trending_rank = ${i + 1} 
+                     WHERE full_name = '${owner}/${repo}'`);
+      }
+      
+      // 记录历史
+      const repoResult = this.db.exec(`SELECT id FROM repositories WHERE full_name = '${owner}/${repo}'`);
+      if (repoResult.length > 0) {
+        const repoId = repoResult[0].values[0][0];
+        this.db.run(`INSERT INTO star_history (repo_id, stars, trending_rank) 
+                     VALUES (${repoId}, ${currentStars}, ${i + 1})`);
+      }
+      
+      console.log(`⭐ ${owner}/${repo}: ${currentStars} (#${i + 1})`);
+      results.push({ owner, repo, stars: currentStars, trendingRank: i + 1 });
+      
+      // 避免限流
       await new Promise(r => setTimeout(r, config.cron.intervalMs));
     }
+    
+    this.saveDatabase();
     console.log(`\n✅ 完成 ${results.length} 个仓库`);
     return results;
   }
 
-  getAllStats() {
-    const result = this.db.exec(`
-      SELECT r.full_name,
-        (SELECT stars FROM star_history WHERE repo_id = r.id ORDER BY recorded_at DESC LIMIT 1) as current_stars,
-        (SELECT COUNT(*) FROM star_history WHERE repo_id = r.id) as record_count
-      FROM repositories r
-    `);
-    
-    if (result.length === 0) return [];
-    
-    const columns = result[0].columns;
-    return result[0].values.map(row => {
-      const obj = {};
-      columns.forEach((col, i) => obj[col] = row[i]);
-      return obj;
-    });
-  }
-
   /**
-   * 获取最近一周上升趋势最快的 Top10 仓库
+   * 获取最近3天上升趋势 Top10
    */
-  getTopTrending(days = 7) {
+  getTopTrending(days = 3) {
     // 先获取所有仓库
-    const repos = this.db.exec(`SELECT id, owner, repo, full_name FROM repositories`);
+    const repos = this.db.exec('SELECT id, owner, repo, full_name FROM repositories');
     if (repos.length === 0) return [];
     
     const columns = repos[0].columns;
@@ -157,15 +146,17 @@ class StarTracker {
     const trending = [];
     
     for (const repo of repoList) {
-      // 获取开始和结束的 stars
+      // 获取时间段内的数据
       const endResult = this.db.exec(`
-        SELECT stars FROM star_history 
+        SELECT stars, trending_rank 
+        FROM star_history 
         WHERE repo_id = ${repo.id} 
         ORDER BY recorded_at DESC LIMIT 1
       `);
       
       const startResult = this.db.exec(`
-        SELECT stars FROM star_history 
+        SELECT stars, trending_rank 
+        FROM star_history 
         WHERE repo_id = ${repo.id} 
         AND recorded_at >= datetime('now', '-' || ${days} || ' days')
         ORDER BY recorded_at ASC LIMIT 1
@@ -173,7 +164,9 @@ class StarTracker {
       
       if (endResult.length > 0 && startResult.length > 0) {
         const endStars = endResult[0].values[0][0];
+        const endRank = endResult[0].values[0][1];
         const startStars = startResult[0].values[0][0];
+        const startRank = startResult[0].values[0][1];
         
         trending.push({
           full_name: repo.full_name,
@@ -181,7 +174,8 @@ class StarTracker {
           repo: repo.repo,
           start_stars: startStars,
           end_stars: endStars,
-          growth: endStars - startStars
+          growth: endStars - startStars,
+          rank_change: startRank - endRank
         });
       }
     }
@@ -190,6 +184,27 @@ class StarTracker {
     trending.sort((a, b) => b.growth - a.growth);
     
     return trending.slice(0, 10);
+  }
+
+  /**
+   * 获取今日 Trending Top10
+   */
+  getTodayTrending() {
+    const result = this.db.exec(`
+      SELECT full_name, owner, repo, stars, trending_rank
+      FROM repositories
+      ORDER BY trending_rank ASC
+      LIMIT 10
+    `);
+    
+    if (result.length === 0) return [];
+    
+    const columns = result[0].columns;
+    return result[0].values.map((row, i) => {
+      const obj = {};
+      columns.forEach((col, idx) => obj[col] = row[idx]);
+      return obj;
+    });
   }
 }
 

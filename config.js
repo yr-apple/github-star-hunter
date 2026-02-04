@@ -4,12 +4,7 @@
 
 const config = {
   github: {
-    repos: [
-      'facebook/react',
-      'vuejs/core',
-      'yr-apple/local-file-manager',
-      'yr-apple/WAAudio-demo'
-    ],
+    // 不再需要预配置仓库，自动从 Trending 获取
     token: process.env.GITHUB_TOKEN || ''
   },
   database: { path: './data/stars.db' },
